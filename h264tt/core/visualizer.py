@@ -376,7 +376,7 @@ class MBVisualizer:
                 "v:0",
                 "-show_frames",
                 "-show_entries",
-                "frame=pkt_size,pkt_pts_time,pict_type",
+                "frame=pkt_size,pict_type:stream=avg_frame_rate,r_frame_rate",
                 "-of",
                 "json",
                 self.output_mp4,
@@ -388,6 +388,8 @@ class MBVisualizer:
                 try:
                     data = json.loads(result.stdout)
                     frames = data.get("frames", [])
+                    fps = self._stream_fps(data.get("streams", []))
+                    print(f"Frecuencia de imagen del vídeo codificado: {fps:.3f} fps")
                     bitrate_values = []
                     size_values = []
                     frame_types = []
@@ -404,12 +406,9 @@ class MBVisualizer:
                                     pict_type if pict_type in ["I", "P", "B"] else "U"
                                 )
 
-                                # Bitrate aproximado (bytes por segundo promedio)
-                                # Como no tenemos tiempo preciso para cada frame, usamos una aproximación
-                                avg_bitrate = (
-                                    pkt_size_int * 25 * 8
-                                )  # 25fps * 8 bits por byte
-                                bitrate_values.append(avg_bitrate)
+                                # Bitrate instantáneo del frame: bits del frame
+                                # multiplicados por la frecuencia real del vídeo
+                                bitrate_values.append(pkt_size_int * 8 * fps)
 
                             except (ValueError, TypeError):
                                 continue
@@ -435,6 +434,24 @@ class MBVisualizer:
 
         except Exception as e:
             print(f"Advertencia: No se pudieron extraer métricas de bitrate: {e}")
+
+    @staticmethod
+    def _stream_fps(streams, default=25.0):
+        """Devuelve los fps del stream de vídeo según ffprobe (avg_frame_rate o r_frame_rate)."""
+        stream = streams[0] if streams else {}
+        for key in ("avg_frame_rate", "r_frame_rate"):
+            value = stream.get(key)
+            if not value:
+                continue
+            try:
+                num, _, den = str(value).partition("/")
+                fps = float(num) / float(den) if den else float(num)
+            except (ValueError, ZeroDivisionError):
+                continue
+            if fps > 0:
+                return fps
+        print(f"Advertencia: no se pudo determinar la frecuencia del vídeo, se asumen {default} fps")
+        return default
 
     def extract_motion_vector_data(self):
         """Extrae motion vectors por frame usando PyAV (portable, sin compilación nativa)."""
