@@ -271,8 +271,11 @@ class MBVisualizer:
 
     def extract_qp_from_encoding_output(self, ffmpeg_output):
         """Extrae valores QP y SIZE reales de la salida de FFmpeg durante la codificación."""
-        qp_by_frame = {}
-        log_frame_types = {}
+        # libx264 imprime una línea por frame en ORDEN DE CODIFICACIÓN. Con
+        # B-frames ese orden no coincide con el de presentación (el que usan
+        # ffprobe, el log de mb_type y los motion vectors), así que guardamos
+        # el POC de cada línea para reordenar después.
+        encoded_entries = []  # (frame_num, poc, qp, tipo)
         lines_with_qp = 0
         lines_with_frame = 0
 
@@ -295,16 +298,19 @@ class MBVisualizer:
                     qp_match = re.search(r"QP=([\d.]+)", line)
                     # Extraer el tipo de frame (Slice:I, Slice:P, Slice:B)
                     slice_match = re.search(r"Slice:([IPB])", line)
+                    poc_match = re.search(r"Poc:\s*(\d+)", line)
 
                     if frame_match and qp_match and slice_match:
                         frame_num = int(frame_match.group(1))
                         qp_value = float(qp_match.group(1))
                         frame_type = slice_match.group(1)
+                        poc = int(poc_match.group(1)) if poc_match else None
 
-                        qp_by_frame[frame_num] = qp_value
-                        log_frame_types[frame_num] = frame_type
+                        encoded_entries.append(
+                            (frame_num, poc, qp_value, frame_type)
+                        )
 
-                        if len(qp_by_frame) <= 10:  # Mostrar primeros 10 para debug
+                        if len(encoded_entries) <= 10:  # Mostrar primeros 10 para debug
                             print(
                                 f"FRAME={frame_num}, QP={qp_value}, TYPE={frame_type} en línea: {line.strip()}"
                             )
@@ -322,12 +328,11 @@ class MBVisualizer:
             f"Análisis de salida: {lines_with_frame} líneas con 'frame=', {lines_with_qp} líneas con 'QP='"
         )
 
-        if qp_by_frame:
-            max_frame_num = max(qp_by_frame)
-            qp_values = [qp_by_frame.get(idx) for idx in range(max_frame_num + 1)]
-            frame_types = [
-                log_frame_types.get(idx, "U") for idx in range(max_frame_num + 1)
-            ]
+        if encoded_entries:
+            ordered = self._reorder_to_presentation(encoded_entries)
+            qp_values = [entry[2] for entry in ordered]
+            frame_types = [entry[3] for entry in ordered]
+            max_frame_num = len(ordered) - 1
 
             print(
                 f"Extraídos {len(qp_values)} valores QP y {len(frame_types)} tipos de frame de la codificación"
@@ -355,6 +360,29 @@ class MBVisualizer:
                 print(f"Archivo H.264 temporal eliminado: {self.output_encoded}")
         except OSError as e:
             print(f"Advertencia: No se pudo eliminar el archivo H.264 temporal: {e}")
+
+    @staticmethod
+    def _reorder_to_presentation(encoded_entries):
+        """Reordena las líneas del log de libx264 (orden de codificación) a orden
+        de presentación usando el POC.
+
+        El POC se reinicia a 0 en cada IDR, por lo que cada vez que aparece un
+        POC 0 se abre un nuevo grupo y se ordena por (grupo, POC). Si el log no
+        trae POC se mantiene el orden de codificación.
+        """
+        entries = sorted(encoded_entries, key=lambda e: e[0])
+        if any(entry[1] is None for entry in entries):
+            print("Advertencia: el log de libx264 no incluye POC; QP en orden de codificación")
+            return entries
+
+        keyed = []
+        group = -1
+        for entry in entries:
+            if entry[1] == 0 or group < 0:
+                group += 1
+            keyed.append(((group, entry[1]), entry))
+        keyed.sort(key=lambda item: item[0])
+        return [entry for _, entry in keyed]
 
     def extract_frame_metrics(self):
         """Extrae métricas por frame (bitrate, QP) usando FFmpeg."""
