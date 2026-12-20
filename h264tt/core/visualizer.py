@@ -882,71 +882,83 @@ class MBVisualizer:
         regex_prefix = re.compile(r"^\[.*?\]\s*")
 
         with open(self.log_file, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                clean = regex_prefix.sub("", line).strip()
-                if not clean:
-                    continue
+            lines = f.readlines()
 
-                if (
-                    "New frame" in clean
-                    or "nal_unit_type: 1" in clean
-                    and "slice" in clean
-                ):
-                    if current_frame_data["tokens"]:
-                        frames_data.append(current_frame_data)
-                        current_frame_data = {"type": None, "tokens": []}
+        # Al abrir el stream, FFmpeg decodifica algunos frames para sondearlo
+        # (avformat_find_stream_info) y -debug mb_type también los vuelca. Sin
+        # B-frames aparecen como frames duplicados, así que solo se procesa lo que
+        # va después de "Stream mapping:", que marca el inicio de la decodificación
+        # real.
+        for idx, line in enumerate(lines):
+            if line.startswith("Stream mapping:"):
+                lines = lines[idx + 1 :]
+                break
 
-                    if "New frame" in clean:
-                        type_match = re.search(r"type:\s*([IPB])", clean, re.IGNORECASE)
-                        if type_match:
-                            frame_type = type_match.group(1).upper()
-                            if frame_type in ["I", "P", "B"]:
-                                current_frame_data["type"] = frame_type
-                    continue
+        for line in lines:
+            clean = regex_prefix.sub("", line).strip()
+            if not clean:
+                continue
 
-                if any(
-                    x in clean
-                    for x in [
-                        "nal_unit_type",
-                        "Decoding",
-                        "Format",
-                        "Reinit",
-                        "no picture",
-                        "Stream",
-                        "Metadata",
-                        "Duration",
-                        "fps=",
-                        "frame=",
-                    ]
-                ):
-                    continue
+            if (
+                "New frame" in clean
+                or "nal_unit_type: 1" in clean
+                and "slice" in clean
+            ):
+                if current_frame_data["tokens"]:
+                    frames_data.append(current_frame_data)
+                    current_frame_data = {"type": None, "tokens": []}
 
-                tokens = clean.split()
-                skip_words = [
-                    "No",
-                    "automatically",
-                    "explicit",
-                    "mapping",
-                    "maps",
-                    "streams",
-                    "New",
-                    "frame",
-                    "type",
+                if "New frame" in clean:
+                    type_match = re.search(r"type:\s*([IPB])", clean, re.IGNORECASE)
+                    if type_match:
+                        frame_type = type_match.group(1).upper()
+                        if frame_type in ["I", "P", "B"]:
+                            current_frame_data["type"] = frame_type
+                continue
+
+            if any(
+                x in clean
+                for x in [
+                    "nal_unit_type",
                     "Decoding",
                     "Format",
                     "Reinit",
+                    "no picture",
+                    "Stream",
+                    "Metadata",
+                    "Duration",
+                    "fps=",
+                    "frame=",
                 ]
+            ):
+                continue
 
-                if (
-                    tokens
-                    and len(tokens[0]) <= 2
-                    and not any(word in clean for word in skip_words)
-                    and not clean.startswith("[")
-                    and not any(
-                        char.isdigit() and len(tokens[0]) > 1 for char in tokens[0]
-                    )
-                ):
-                    current_frame_data["tokens"].extend(tokens)
+            tokens = clean.split()
+            skip_words = [
+                "No",
+                "automatically",
+                "explicit",
+                "mapping",
+                "maps",
+                "streams",
+                "New",
+                "frame",
+                "type",
+                "Decoding",
+                "Format",
+                "Reinit",
+            ]
+
+            if (
+                tokens
+                and len(tokens[0]) <= 2
+                and not any(word in clean for word in skip_words)
+                and not clean.startswith("[")
+                and not any(
+                    char.isdigit() and len(tokens[0]) > 1 for char in tokens[0]
+                )
+            ):
+                current_frame_data["tokens"].extend(tokens)
 
         if current_frame_data["tokens"]:
             frames_data.append(current_frame_data)
